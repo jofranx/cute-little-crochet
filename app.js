@@ -170,7 +170,7 @@ function isSupabaseConnected() {
   return supabaseClient !== null;
 }
 
-function updateConnectionStatusUI(connected) {
+function updateConnectionStatusUI(connected, labelOverride) {
   const badge = document.getElementById('admin-connection-badge');
   const badgeText = document.getElementById('admin-connection-status-text');
   const settingsPill = document.getElementById('settings-supabase-status');
@@ -179,19 +179,24 @@ function updateConnectionStatusUI(connected) {
     if (badge) {
       badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200';
     }
-    if (badgeText) badgeText.textContent = 'Cloud Connected';
+    if (badgeText) badgeText.textContent = labelOverride || 'Cloud Connected';
     if (settingsPill) {
       settingsPill.className = 'text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200';
-      settingsPill.textContent = 'Cloud Connected';
+      settingsPill.textContent = labelOverride || 'Cloud Connected';
     }
   } else {
+    const label = labelOverride || 'Demo Mode';
+    const isUnreachable = Boolean(labelOverride);
+    const pillClasses = isUnreachable
+      ? 'bg-red-100 text-red-800 border border-red-200'
+      : 'bg-amber-100 text-amber-800 border border-amber-200';
     if (badge) {
-      badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200';
+      badge.className = `inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${pillClasses}`;
     }
-    if (badgeText) badgeText.textContent = 'Demo Mode';
+    if (badgeText) badgeText.textContent = label;
     if (settingsPill) {
-      settingsPill.className = 'text-[10px] font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-200';
-      settingsPill.textContent = 'Demo Mode';
+      settingsPill.className = `text-[10px] font-bold px-2.5 py-1 rounded-full ${pillClasses}`;
+      settingsPill.textContent = label;
     }
   }
 }
@@ -207,6 +212,8 @@ async function loadProducts() {
         .order('created_at', { ascending: false });
 
       if (error) throw error;
+
+      updateConnectionStatusUI(true);
 
       if (data && data.length > 0) {
         state.products = data.map(item => ({
@@ -227,6 +234,7 @@ async function loadProducts() {
       }
     } catch (err) {
       console.warn('Could not fetch products from Supabase, using local catalog:', err);
+      updateConnectionStatusUI(false, 'Cloud Unreachable');
     }
   }
 
@@ -839,9 +847,59 @@ function openProductModal(productId) {
 
 // ==================== OWNER ADMIN PANEL ====================
 
+function showAdminAuthError(message) {
+  const box = document.getElementById('admin-auth-error');
+  const text = document.getElementById('admin-auth-error-text');
+  if (box && text) {
+    text.textContent = message;
+    box.classList.remove('hidden');
+  }
+}
+
+function clearAdminAuthError() {
+  const box = document.getElementById('admin-auth-error');
+  const text = document.getElementById('admin-auth-error-text');
+  if (box && text) {
+    text.textContent = '';
+    box.classList.add('hidden');
+  }
+}
+
+function showAdminPinError(message) {
+  const el = document.getElementById('admin-pin-error');
+  if (el) {
+    el.textContent = message;
+    el.classList.remove('hidden');
+  }
+}
+
+function clearAdminPinError() {
+  const el = document.getElementById('admin-pin-error');
+  if (el) {
+    el.textContent = '';
+    el.classList.add('hidden');
+  }
+}
+
+function formatSupabaseAuthError(err) {
+  const msg = (err && err.message) ? err.message : '';
+  if (err && (err.name === 'TypeError' || /failed to fetch|networkerror|load failed|fetch/i.test(msg))) {
+    return 'Cannot reach Supabase backend. The project may be paused or offline — check your Supabase Dashboard.';
+  }
+  if ((err && err.status === 400 && /invalid login credentials/i.test(msg)) || /invalid login credentials/i.test(msg)) {
+    return 'Incorrect email or password. Double-check your credentials or reset your password in Supabase → Authentication → Users.';
+  }
+  if (/email not confirmed/i.test(msg)) {
+    return 'This admin email is not confirmed yet. Enable "Auto Confirm User" in Supabase → Authentication → Users.';
+  }
+  return msg || 'Login failed. Please check your email and password.';
+}
+
 function openAdmin() {
   const adminModal = document.getElementById('admin-modal');
   if (!adminModal) return;
+  clearAdminAuthError();
+  clearAdminPinError();
   // If Supabase is connected, check if session is already active
   if (isSupabaseConnected() && currentAuthUser) {
     setAdminAuthenticated(true);
@@ -887,14 +945,25 @@ function setupAdminPanel() {
 
   // Supabase Email/Password Login
   const authForm = document.getElementById('form-supabase-auth');
+  const emailInput = document.getElementById('admin-email-input');
+  const passwordInput = document.getElementById('admin-password-input');
+  if (emailInput) emailInput.addEventListener('input', clearAdminAuthError);
+  if (passwordInput) passwordInput.addEventListener('input', clearAdminAuthError);
+
   if (authForm) {
     authForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const email = document.getElementById('admin-email-input').value.trim();
-      const password = document.getElementById('admin-password-input').value;
+      clearAdminAuthError();
+      const email = emailInput ? emailInput.value.trim() : '';
+      const password = passwordInput ? passwordInput.value : '';
+
+      if (!email || !password) {
+        showAdminAuthError('Please enter both your owner email and password.');
+        return;
+      }
 
       if (!isSupabaseConnected()) {
-        showToast('Supabase is not configured yet. Use Demo PIN (1234) below, or configure Supabase in Settings!', 'warning');
+        showAdminAuthError('Supabase is not configured yet. Use Demo PIN (1234) below, or configure Supabase in Settings.');
         return;
       }
 
@@ -906,11 +975,15 @@ function setupAdminPanel() {
         const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
         if (error) throw error;
 
+        updateConnectionStatusUI(true);
         currentAuthUser = data.user;
         setAdminAuthenticated(true);
         showToast('Signed in securely via Supabase Cloud!');
       } catch (err) {
-        showToast(err.message || 'Login failed. Check your email and password.', 'error');
+        if (err && (err.name === 'TypeError' || /failed to fetch|networkerror|load failed|fetch/i.test(err.message || ''))) {
+          updateConnectionStatusUI(false, 'Cloud Unreachable');
+        }
+        showAdminAuthError(formatSupabaseAuthError(err));
       } finally {
         submitBtn.disabled = false;
         submitBtn.innerHTML = `<i data-lucide="log-in" class="w-4 h-4"></i><span>Log In via Cloud</span>`;
@@ -922,7 +995,9 @@ function setupAdminPanel() {
   // Fallback Offline Demo PIN unlock
   const pinInput = document.getElementById('admin-pin-input');
   const btnSubmitPin = document.getElementById('btn-submit-pin');
+  if (pinInput) pinInput.addEventListener('input', clearAdminPinError);
   btnSubmitPin.addEventListener('click', () => {
+    clearAdminPinError();
     const entered = pinInput.value.trim();
     const correctPin = state.settings.pin || '1234';
 
@@ -931,7 +1006,7 @@ function setupAdminPanel() {
       setAdminAuthenticated(true);
       showToast('Unlocked in Demo / Local Mode!');
     } else {
-      showToast('Incorrect demo PIN. Try 1234.', 'error');
+      showAdminPinError('Incorrect demo PIN. Try 1234.');
       pinInput.value = '';
       pinInput.focus();
     }
