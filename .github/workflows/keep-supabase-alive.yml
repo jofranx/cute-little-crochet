@@ -1,0 +1,41 @@
+name: Keep Supabase Alive
+
+on:
+  schedule:
+    # Runs daily at 08:00 UTC (13:30 IST) to prevent Free-tier inactivity pausing
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+
+jobs:
+  ping-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Query Supabase products table
+        run: |
+          SUPABASE_URL=$(node -e "const fs = require('fs'); const fn = new Function(fs.readFileSync('config.js', 'utf8') + '; return APP_CONFIG.SUPABASE_URL;'); console.log(fn());")
+          SUPABASE_ANON_KEY=$(node -e "const fs = require('fs'); const fn = new Function(fs.readFileSync('config.js', 'utf8') + '; return APP_CONFIG.SUPABASE_ANON_KEY;'); console.log(fn());")
+
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "Error: SUPABASE_URL or SUPABASE_ANON_KEY is empty in config.js"
+            exit 1
+          fi
+
+          echo "Pinging Supabase PostgREST endpoint: ${SUPABASE_URL}/rest/v1/products"
+          HTTP_STATUS=$(curl -sS -o response.json -w "%{http_code}" \
+            "${SUPABASE_URL}/rest/v1/products?select=id&limit=1" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}")
+
+          echo "HTTP Status: ${HTTP_STATUS}"
+          cat response.json
+          echo ""
+
+          if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
+            echo "Supabase keep-alive ping failed with HTTP ${HTTP_STATUS}."
+            exit 1
+          fi
+
+          echo "Supabase keep-alive ping succeeded."
